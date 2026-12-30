@@ -1,0 +1,21 @@
+[Unit]
+Description=Open Hoiku ICT Kit paired controller
+ConditionPathExists=%h/open-hoikuict-kit/role
+ConditionPathExists=%h/open-hoikuict-kit/twin/store/HEAD.json
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+WorkingDirectory=%h/open-hoikuict-kit
+ExecStart=%h/open-hoikuict-kit/venv/bin/python -Bu twin.py
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+Restart=always
+RestartSec=6
+TimeoutStopSec=30
+Environment=PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=default.target

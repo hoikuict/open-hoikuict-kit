@@ -1,0 +1,24 @@
+[Unit]
+Description=Open Hoiku ICT Kit dedicated connector
+After=hoiku-public-edge.service
+Wants=hoiku-public-edge.service
+ConditionPathExists=%h/open-hoikuict-kit/role
+ConditionPathExists=%h/open-hoikuict-kit/twin/store/HEAD.json
+ConditionPathExists=%h/open-hoikuict-kit/tunnel.yml
+StartLimitIntervalSec=120
+StartLimitBurst=8
+
+[Service]
+Type=simple
+WorkingDirectory=%h/open-hoikuict-kit
+ExecStart=%h/open-hoikuict-kit/cloudflared --no-autoupdate --config %h/open-hoikuict-kit/tunnel.yml tunnel run
+UMask=0077
+NoNewPrivileges=true
+LimitCORE=0
+Restart=always
+RestartSec=6
+TimeoutStopSec=30
+Environment=PYTHONNOUSERSITE=1
+
+[Install]
+WantedBy=default.target
