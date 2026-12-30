@@ -17,6 +17,43 @@
   let dismissTimer;
   let dismissed = null;
 
+  const ssd = document.getElementById("ssd-alert");
+  const diskViews = ssd && JSON.parse(ssd.dataset.views);
+  let lastDisk = null;
+
+  function showDisk(disk) {
+    if (!ssd) return;
+    if (!disk) {
+      ssd.hidden = true;
+      lastDisk = null;
+      ssd.querySelector("details").open = false;
+      ssd.querySelector(".lines").replaceChildren();
+      return;
+    }
+    if (!["warn", "critical", "unknown"].includes(disk.kind) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(disk.at) ||
+        !Array.isArray(disk.lines) || ![1, 2].includes(disk.lines.length) ||
+        !disk.lines.every(line => typeof line === "string" && line.length <= 128)) {
+      showDisk(null);
+      return;
+    }
+    const key = JSON.stringify(disk);
+    if (key === lastDisk) return;
+    lastDisk = key;
+    const view = diskViews[disk.kind];
+    ssd.dataset.kind = disk.kind;
+    ssd.setAttribute("role", disk.kind === "critical" ? "alert" : "status");
+    ssd.querySelector("h2").textContent = view.title;
+    ssd.querySelector(".stamp").textContent = disk.at + " 確認";
+    ssd.querySelector(".lines").replaceChildren(...disk.lines.map(line => {
+      const row = document.createElement("p");
+      row.textContent = line;
+      return row;
+    }));
+    ssd.querySelector(".message").textContent = view.message;
+    ssd.hidden = false;
+  }
+
   function dismiss() {
     dismissed = data.node + data.at;
     panel.hidden = true;
@@ -61,6 +98,7 @@
       });
       if (response.type === "opaqueredirect" || [401, 403, 404].includes(response.status)) {
         stopped = true;
+        showDisk(null);
         panel.hidden = true;
         clearTimeout(dismissTimer);
         clearInterval(interval);
@@ -75,11 +113,15 @@
         throw new Error();
       }
       show(state);
+      showDisk(state.disk);
       failures = 0;
       lastRead = clock.format(new Date());
     } catch {
       // A short missed poll is expected during failover. Never infer a specific failure from it.
-      if (++failures >= 2) show({kind: "unknown", node: data.node, at: lastRead, remaining: 0});
+      if (++failures >= 2) {
+        showDisk(null);
+        show({kind: "unknown", node: data.node, at: lastRead, remaining: 0});
+      }
     } finally {
       clearTimeout(timeout);
       busy = false;

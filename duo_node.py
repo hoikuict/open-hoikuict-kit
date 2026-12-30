@@ -73,7 +73,7 @@ class Worker:
         self.client = None
 
     def snapshot(self):
-        data = auto_store.pack(self.run)
+        data = auto_store.pack(self.run, delta=getattr(kit, "DELTA_SYNC", False))
         return dict(sha=digest(data), blob=encode(data))
 
     async def health(self):
@@ -98,6 +98,10 @@ class Worker:
                 args = request["args"]
                 if action == "begin":
                     result = await self.begin(stack=stack, **args)
+                elif action == "backup" and getattr(kit, "PAIRED_BACKUPS", False):
+                    from kit_backup import worker_tick
+
+                    result = worker_tick(self, **args)
                 elif action == "probe":
                     result = await self.health()
                 elif action == "relay":

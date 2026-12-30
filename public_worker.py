@@ -72,6 +72,7 @@ class PublicWorker(worker.Worker):
         load_dotenv(self.run / kit.ENV, override=True, interpolate=False)
         # No side effects or external messages during the fictional-data phase.
         os.environ["HOIKUICT_RESTORE_PROBE"] = "1"
+        os.environ["HOIKUICT_BACKUP_FORMAT_VERSION"] = "2"
         import security_config as conf
         from main import app
 

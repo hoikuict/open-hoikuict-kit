@@ -154,7 +154,7 @@ async def exercise(work, blob, password):
             require('id="server-alert"' in home.text and f'data-kind="{kind}"' in home.text)
             response, _ = await call(ALERT, 200)
             fields = response.json()
-            require(set(fields) == {"kind", "node", "at", "remaining"})
+            require(set(fields) - {"disk"} == {"kind", "node", "at", "remaining"})
             require(fields["kind"] == kind and fields["node"] == "a")
             require("no-store" in response.headers.get("cache-control", ""))
             if kind == "ok":

@@ -41,6 +41,7 @@ class PairAlertTests(unittest.TestCase):
 
     def test_repeated_timeouts_keep_first_failure_time(self):
         notices = pair_alert.PairAlerts()
+        self.enterContext(patch.object(notices, "_disk_status", return_value=None))
         with patch.object(pair_alert, "stamp", side_effect=["09:15", "09:17"]):
             notices.timeout()
             notices.timeout()
@@ -55,6 +56,59 @@ class PairAlertTests(unittest.TestCase):
             )
         with self.assertRaises(ValueError):
             notices.status("unknown")
+
+    def test_disk_boundaries_and_missing_peer_fields(self):
+        notices = pair_alert.PairAlerts()
+        gib = pair_alert.GIB
+
+        def warn(free, total):
+            notices.observe_disk({"free": free, "total": total})
+            return notices.status("a").get("disk", {}).get("kind")
+
+        with patch.object(notices, "disk_packet", return_value={"free": 20*gib, "total": 100*gib}):
+            self.assertIsNone(warn(15*gib, 100*gib))
+            self.assertIsNone(warn(10*gib, 40*gib))
+            self.assertEqual(warn(15*gib-1, 100*gib), "warn")
+            self.assertEqual(warn(10*gib-1, 40*gib), "warn")
+            self.assertEqual(warn(5*gib, 40*gib), "warn")
+            self.assertEqual(warn(5*gib-1, 40*gib), "critical")
+            self.assertEqual(warn(0, 40*gib), "critical")
+            for free, total in ((-1, 3), (3, 0), (5, 4), ("?", 2), (True, 2), (0, 2**63)):
+                self.assertEqual(warn(free, total), "unknown")
+            notices.observe_disk({"node": "a", "free": 0, "total": gib, "title": "forged"})
+            result = notices.status("a")
+            self.assertNotIn("forged", str(result))
+            self.assertIn("B（2台目）", result["disk"]["lines"][0])
+            notices.observe_disk(None)
+            self.assertNotIn("disk", notices.status("a"))
+
+    def test_disk_and_communication_alerts_are_independent(self):
+        notices = pair_alert.PairAlerts()
+        gib = pair_alert.GIB
+        with patch.object(notices, "disk_packet", return_value={"free": 10*gib, "total": 100*gib}):
+            notices.observe_disk({"free": gib, "total": 100*gib})
+            status = notices.status("b")
+            self.assertEqual((status["kind"], status["disk"]["kind"]), ("normal", "critical"))
+            self.assertIn("A（1台目）", status["disk"]["lines"][0])
+            self.assertIn("B（2台目）", status["disk"]["lines"][1])
+            notices.timeout()
+            status = notices.status("b")
+            self.assertEqual((status["kind"], status["disk"]["kind"]), ("lost", "warn"))
+            self.assertEqual(len(status["disk"]["lines"]), 1)
+            self.assertIn("B（2台目）", status["disk"]["lines"][0])
+            notices.observe(True)
+            status = notices.status("b")
+            self.assertEqual((status["kind"], status["disk"]["kind"]), ("ok", "warn"))
+            self.assertEqual(len(status["disk"]["lines"]), 1)
+
+    def test_measurement_failure_does_not_block_status(self):
+        notices = pair_alert.PairAlerts()
+        with patch.object(shutil, "disk_usage", side_effect=OSError("synthetic")) as measure:
+            self.assertEqual(notices.disk_packet(), {})
+            measure.assert_called_once_with(pair_alert.ROOT)
+            status = notices.status("a")
+            self.assertEqual((status["kind"], status["disk"]["kind"]), ("normal", "unknown"))
+            self.assertNotIn("synthetic", str(status))
 
     def test_expiry_is_relative_to_confirmed_recovery_only(self):
         notices = pair_alert.PairAlerts()

@@ -33,8 +33,8 @@
 {% set msg = views.get(ha.kind, {}) %}
 {% set peer = labels.b if ha.node == "a" else labels.a %}
 {% set active = labels[ha.node] %}
-<link hidden rel="stylesheet" href="/static/css/server-alert.css?v=20261230-r1">
-<script hidden defer src="/static/js/server-alert.js?v=20261230-r1"></script>
+<link hidden rel="stylesheet" href="/static/css/server-alert.css?v=20261231-r2">
+<script hidden defer src="/static/js/server-alert.js?v=20261231-r2"></script>
 <div id="server-alert" class="no-print" role="{{ 'alert' if ha.kind == 'lost' else 'status' }}" aria-atomic="true"
      data-views='{{ views | tojson }}' data-labels='{{ labels | tojson }}'
      data-kind="{{ ha.kind }}" data-node="{{ ha.node }}" data-at="{{ ha.at }}" data-remaining="{{ ha.remaining }}"
@@ -51,5 +51,40 @@
       <p>{{ msg.hint | default('') | replace('{peer}', peer) | replace('{active}', active) }}</p>
     </details>
     <button type="button" {% if ha.kind != 'ok' %}hidden{% endif %}>閉じる</button>
+  </div>
+</div>
+
+{# Keep disk warnings visible during a separate outage or recovery. #}
+{% set disk = ha.get("disk", {}) %}
+{% set disk_views = {
+  "warn": {
+    "title": "注意｜SSDの空き容量が少なくなっています",
+    "message": "保存や同期に必要な空き容量を確保するため、保守担当者に連絡してください。"
+  },
+  "critical": {
+    "title": "至急対応｜SSDの空き容量がわずかです",
+    "message": "保存や同期、バックアップに失敗するおそれがあります。すぐに保守担当者に連絡してください。"
+  },
+  "unknown": {
+    "title": "SSDの空き容量を確認できません",
+    "message": "少し待ってホームを更新してください。表示が続く場合は保守担当者に連絡してください。"
+  }
+} %}
+{% set warning = disk_views.get(disk.kind, {}) %}
+<div id="ssd-alert" class="no-print" role="{{ 'alert' if disk.kind == 'critical' else 'status' }}" aria-atomic="true"
+     data-views='{{ disk_views | tojson }}' data-kind="{{ disk.kind | default('') }}"
+     {% if not warning %}hidden{% endif %}>
+  <svg aria-hidden="true" width="23" height="23" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-linejoin="round" stroke-linecap="round" stroke-width="2"><path d="M3 13 6 4h12l3 9M3 13h18v7H3zm4 3.5h.2m3.8 0h.2"/></svg>
+  <div class="info">
+    <div class="lead">
+      <h2>{{ warning.title | default('') }}</h2>
+      <span class="stamp">{% if warning %}{{ disk.at }} 確認{% endif %}</span>
+    </div>
+    <div class="lines">{% for line in disk.lines %}<p>{{ line }}</p>{% endfor %}</div>
+    <p class="message">{{ warning.message | default('') }}</p>
+    <details>
+      <summary>確認すること</summary>
+      <p>空きが全体の15%未満か10 GiB未満で注意、5 GiB未満で至急対応です。データやバックアップは手動で削除せず、保守担当者に連絡してください。</p>
+    </details>
   </div>
 </div>

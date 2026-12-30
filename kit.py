@@ -17,6 +17,8 @@ ROLE = ROOT / "role"
 PYTHON = ROOT / "venv/bin/python"
 DB = "hoikuict-beta-auth.db"
 ENV = ".env.g5s"
+PAIRED_BACKUPS = True
+DELTA_SYNC = True
 
 
 def new_pair_alerts():

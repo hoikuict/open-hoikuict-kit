@@ -12,6 +12,7 @@
 /tunnel.yml
 /cloudflared
 /recovery/
+/backups/
 /data/
 /storage/
 *.env

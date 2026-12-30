@@ -15,9 +15,10 @@ DATABASES = (kit.DB, "data/facility.sqlite")
 
 REQUIRED = {"build.txt", kit.ENV, *DATABASES}
 SIDECARS = ("-journal", "-wal", "-shm")
-MAX_BYTES = 64 * 1024 * 1024
-MAX_FILES = 2048
-MAX_ARCHIVE = MAX_BYTES + 4 * 1024 * 1024
+DELTA = getattr(kit, "DELTA_SYNC", False)
+MAX_BYTES = (512 if DELTA else 64) * 1024 * 1024
+MAX_FILES = 8192 if DELTA else 2048
+MAX_ARCHIVE = 68 * 1024 * 1024
 
 
 def _require(ok, message):
@@ -124,7 +125,15 @@ def check(folder: Path) -> dict:
         return {"messages": messages, "attachments": attachments}
 
 
-def pack(folder: Path) -> bytes:
+def pack(folder: Path, *, delta=False) -> bytes:
+    if delta:
+        import delta_store
+
+        return delta_store.pack(folder)
+    return _seed_archive(folder)
+
+
+def _seed_archive(folder: Path) -> bytes:
     """Take SQLite backups and associated files while the caller gates HTTP requests."""
     folder = folder.absolute()
     _config(folder)
@@ -135,7 +144,7 @@ def pack(folder: Path) -> bytes:
         def put(name, payload):
             nonlocal total
             total += len(payload)
-            _require(total <= MAX_BYTES and len(archive.filelist) < MAX_FILES, "Snapshot too large")
+            _require(total <= min(MAX_BYTES, 64 * 1024 * 1024) and len(archive.filelist) < MAX_FILES, "Snapshot too large")
             # Fixed timestamps make an unchanged snapshot byte-for-byte repeatable.
             archive.writestr(zipfile.ZipInfo(name), payload, zipfile.ZIP_DEFLATED, compresslevel=1)
 
@@ -162,6 +171,7 @@ def pack(folder: Path) -> bytes:
                 name = path.relative_to(folder).as_posix()
                 if (
                     path.is_dir()
+                    or name == "data/backup-control/worker-heartbeat.json"
                     or name in DATABASES
                     or name in {db + suffix for db in DATABASES for suffix in SIDECARS}
                 ):
@@ -183,6 +193,12 @@ def unpack(blob: bytes, folder: Path) -> dict:
     for name in (kit.ENV, kit.DB, "data", "storage", *(kit.DB + suffix for suffix in SIDECARS)):
         dest = folder / name
         _require(not dest.is_symlink() and not dest.exists(), "Snapshot data already present")
+    if DELTA:
+        import delta_store
+
+        if blob.startswith(delta_store.MAGIC):
+            _require(folder.resolve() == folder, "unsafe staging directory")
+            return delta_store.restore(blob, folder)
     _require(22 <= len(blob) <= MAX_ARCHIVE, "Invalid archive size")
     # Accept only the single-volume, comment-free format emitted by pack().
     # Cap central directory bytes before allocating ZipInfo objects.
@@ -201,7 +217,7 @@ def unpack(blob: bytes, folder: Path) -> dict:
         _require(
             len(names) == len(members) == count
             and REQUIRED <= names
-            and sum(item.file_size for item in members) <= MAX_BYTES,
+            and sum(item.file_size for item in members) <= min(MAX_BYTES, 64 * 1024 * 1024),
             "Invalid snapshot archive",
         )
         for item in members:

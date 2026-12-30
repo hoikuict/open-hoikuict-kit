@@ -127,7 +127,7 @@ def server_alert(request: Request):
     user = get_optional_current_staff_user(request)
     if not user or not user.is_admin:
         return _no_store(JSONResponse({}, status_code=403 if user else 401))
-    return _no_store(JSONResponse({key: status[key] for key in ("kind", "node", "at", "remaining")}))
+    return _no_store(JSONResponse({key: status[key] for key in ("kind", "node", "at", "remaining", "disk") if key in status}))
 
 
 ''' + anchor)

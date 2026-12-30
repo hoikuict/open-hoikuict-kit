@@ -168,6 +168,16 @@ class Pair:
         self.ready = True  # status is visible while joining, application access is gated separately
         self.trigger = threading.Event()
         self.alerts = kit.new_pair_alerts()
+        self.delta = None
+        if getattr(kit, "DELTA_SYNC", False):
+            from delta_store import Exchange
+
+            self.delta = Exchange(record)
+        self.backups = None
+        if getattr(kit, "PAIRED_BACKUPS", False):
+            from kit_backup import BackupService
+
+            self.backups = BackupService(kit, record)
 
     @property
     def changes(self):
@@ -200,6 +210,8 @@ class Pair:
         )
 
     def discard(self):
+        if self.backups:
+            self.backups.discard()
         if self.app is not None:
             self.app.close()
             self.app = None
@@ -265,7 +277,8 @@ class Pair:
                     self.announce("peer_timeout")
                     if self.alerts:
                         self.alerts.timeout()
-                    self.elect(self.me)
+                    # Never promote a partially received snapshot.
+                    self.elect(None if self.delta and self.delta.pending else self.me)
                 if self.active == self.me:
                     if self.app and self.app.p.poll() is not None:
                         self.discard()
@@ -274,6 +287,12 @@ class Pair:
                             self.app.ask("probe", limit=3)
                             self.probe_due = time.monotonic() + PROBE_INTERVAL
                         except LinkError:
+                            self.discard()
+                    if self.app and self.backups:
+                        try:
+                            self.backups.tick(self)
+                        except Exception as exc:
+                            record("backup_tick_failed", reason=type(exc).__name__)
                             self.discard()
                     if not self.app and not self.starting:
                         self.starting = True
@@ -288,6 +307,15 @@ class Pair:
         )
         return {"status": "up" if serve else "down"}
 
+    def save_worker_state(self, snapshot):
+        data = decode(snapshot["blob"])
+        need(digest(data) == snapshot["sha"], "checksum")
+        before = self.store.tip
+        self.store.save(data)
+        if self.store.tip != before:
+            self.announce("saved")
+            self.trigger.set()
+
     def local(self, request):
         need(self.active == self.me and self.app is not None and not self.store.blocked, "owner")
         try:
@@ -300,14 +328,7 @@ class Pair:
             if self.alerts:
                 request["ha_status"] = self.alerts.status(self.me)
             result = self.app.ask("relay", **request)
-            snapshot = result.pop("state")
-            data = decode(snapshot["blob"])
-            need(digest(data) == snapshot["sha"], "checksum")
-            before = self.store.tip
-            self.store.save(data)
-            if self.store.tip != before:
-                self.announce("saved")
-                self.trigger.set()
+            self.save_worker_state(result.pop("state"))
             return result
         except Exception:
             self.discard()
@@ -370,6 +391,13 @@ class Pair:
         if self.answers:
             result["results"] = self.answers
             self.answers = {}
+        if self.delta:
+            self.delta.packet(result, self.store)
+            if self.alerts:
+                result["disk"] = self.alerts.disk_packet()
+        if self.backups and self.sample["mirrored"] and "blob" not in result:
+            path = self.store.root / (self.store.tip.split(":")[1] + ".zip")
+            result["backup_copy"] = self.backups.copy.packet(self.store.tip, path)
         return result
 
     def reconcile(self, msg, selector):
@@ -392,12 +420,37 @@ class Pair:
                 self.announce("conflict")
             self.lock.notify_all()
             return
+        if self.delta:
+            self.delta.receive(msg, self.store, relation)
+            if self.alerts:
+                self.alerts.observe_disk(msg.get("disk"))
         if relation == "behind":
+            self.acked = None
             if "blob" not in msg:
-                self.acked = None
                 return
             self.discard()
-            self.store.adopt(chain, decode(msg["blob"]))
+            data = decode(msg["blob"])
+            if self.delta:
+                self.elect(self.other)
+                # A forwarded POST may already be committed on the sender.
+                # Preserve its one-shot result in the bounded request slot while
+                # pulling missing blocks. Only release it with the matching lineage.
+                for key, value in msg.get("results", {}).items():
+                    if key in self.queue:
+                        self.queue[key]["pending"] = (len(chain) - 1, chain[-1], value)
+                if not self.delta.complete(chain[-1], data, msg):
+                    self.seen = time.monotonic()
+                    self.connected = True
+                    self.lock.notify_all()
+                    return
+            self.store.adopt(chain, data)
+            if self.delta:
+                self.delta.committed()
+                for slot in self.queue.values():
+                    if "pending" in slot:
+                        offset, tip, value = slot.pop("pending")
+                        if offset < len(chain) and chain[offset] == tip:
+                            slot["response"] = value
         self.seen = time.monotonic()
         self.connected = True
         self.acked = chain[-1] if chain[-1] == self.store.tip else None
@@ -418,8 +471,10 @@ class Pair:
                 owner = "a"
         else:
             owner = msg["active"]
-            need(owner in ("a", "b") and relation != "ahead", "inconsistent selection")
+            need(owner in ("a", "b") and (relation != "ahead" or (self.delta and owner == self.me)), "inconsistent selection")
         self.elect(owner)
+        if self.backups and self.sample["mirrored"] and "backup_copy" in msg:
+            self.backups.copy.receive(msg["backup_copy"])
         if self.alerts:
             self.alerts.observe(
                 self.active == self.me
@@ -471,7 +526,8 @@ class Pair:
                         self.acked = None
                     else:
                         self.reconcile(reply, False)
-                self.trigger.wait(0.35)
+                fast = (self.delta and self.delta.busy) or (self.backups and self.backups.copy.busy)
+                self.trigger.wait(0.015 if fast else 0.35)
                 self.trigger.clear()
             except Exception as exc:
                 if self.link:

@@ -124,6 +124,12 @@ class Store:
         return _json(dict(role=self.role, build=kit.BUILD, chain=chain))
 
     def _inspect(self, data):
+        if getattr(kit, "DELTA_SYNC", False):
+            import delta_store
+
+            if data.startswith(delta_store.MAGIC):
+                with tempfile.TemporaryDirectory(dir=self.root) as folder:
+                    return delta_store.restore(data, Path(folder), inspect_only=True)
         return duo_node.inspect(data, root=self.root)
 
     @contextmanager
